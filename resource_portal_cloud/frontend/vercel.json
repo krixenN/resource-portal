@@ -1,0 +1,7 @@
+{
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "RENDER_URL_PLACEHOLDER/api/$1" },
+    { "source": "/docs", "destination": "RENDER_URL_PLACEHOLDER/docs" },
+    { "source": "/openapi.json", "destination": "RENDER_URL_PLACEHOLDER/openapi.json" }
+  ]
+}

@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Ресурс‑инфо‑портал</title>
+
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+
+  <style>
+    body{margin:0; font-family:"Times New Roman", serif; font-size:14px; background:#fff;}
+    header{padding:14px 16px; border-bottom:1px solid #e6e6e6;}
+    h1{margin:0; font-size:20px;}
+    .wrap{display:grid; grid-template-columns: 420px 1fr; gap:12px; padding:12px;}
+    .card{border:1px solid #e6e6e6; border-radius:10px; padding:12px;}
+    label{display:block; margin-top:8px;}
+    select,input,button{font-family:"Times New Roman", serif; font-size:14px; padding:6px 8px;}
+    #map{height:72vh; border-radius:10px; overflow:hidden;}
+    .row{display:flex; gap:10px; flex-wrap:wrap; align-items:center;}
+    .muted{color:#666;}
+    a{color:#0b57d0; text-decoration:none;}
+    a:hover{text-decoration:underline;}
+    canvas{max-width:100%;}
+    .small{font-size:12px;}
+  </style>
+</head>
+<body>
+<header>
+  <h1>Ресурс‑инфо‑портал (демо для защиты)</h1>
+  <div class="muted small">
+    API: <a id="apiLink" href="#" target="_blank">/docs</a>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="card">
+    <div class="row">
+      <label style="margin:0;">
+        Год
+        <input id="year" type="number" min="2015" max="2023" value="2023" />
+      </label>
+      <label style="margin:0;">
+        Ресурс
+        <select id="resource">
+          <option value="oil">нефть (oil)</option>
+          <option value="gas">газ (gas)</option>
+          <option value="coal">уголь (coal)</option>
+          <option value="forest">лес (forest)</option>
+          <option value="water">вода (water)</option>
+          <option value="agri">сельхозугодья (agri)</option>
+        </select>
+      </label>
+    </div>
+
+    <label>
+      Регион
+      <select id="region"></select>
+    </label>
+
+    <div class="row" style="margin-top:10px;">
+      <button id="btnRefresh">Обновить</button>
+      <a id="btnPdf" href="#" target="_blank">Скачать PDF‑отчёт</a>
+    </div>
+
+    <hr style="border:none;border-top:1px solid #eee;margin:12px 0;">
+
+    <div class="small muted">Стековая диаграмма (топ‑N по добыче)</div>
+    <canvas id="bar"></canvas>
+
+    <div style="height:12px;"></div>
+
+    <div class="small muted">Лепестковая диаграмма (профиль региона по ресурсам, добыча)</div>
+    <canvas id="radar"></canvas>
+
+    <div style="height:12px;"></div>
+
+    <div class="small muted">Временной ряд (динамика добычи выбранного ресурса)</div>
+    <canvas id="line"></canvas>
+  </div>
+
+  <div class="card">
+    <div id="map"></div>
+    <div class="small muted" style="margin-top:10px;">
+      Подсказка: кликни по маркеру — увидишь индексы региона за выбранный год.
+      Для демо используются центроиды (без административных границ).
+    </div>
+  </div>
+</div>
+
+<script>
+  // ---- API base ----
+  // На Vercel мы будем проксировать /api/* на Render backend через vercel.json (после деплоя вставишь URL).
+  const API_BASE = location.origin; // calls /api/... through rewrite
+  const apiDocs = document.getElementById("apiLink");
+  apiDocs.href = API_BASE + "/docs";
+
+  // ---- UI ----
+  const yearEl = document.getElementById("year");
+  const resEl = document.getElementById("resource");
+  const regionEl = document.getElementById("region");
+  const btnRefresh = document.getElementById("btnRefresh");
+  const btnPdf = document.getElementById("btnPdf");
+
+  // ---- Map (demo points) ----
+  const map = L.map("map").setView([62, 90], 3);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18 }).addTo(map);
+  const markers = new Map();
+
+  // Demo coordinates for a few regions (enough for defense)
+  const REGION_COORDS = {
+    "Республика Татарстан": [55.79, 49.12],
+    "Республика Башкортостан": [54.74, 55.97],
+    "Красноярский край": [56.01, 92.87],
+    "Кемеровская область": [55.35, 86.09],
+    "Сахалинская область": [46.95, 142.74],
+    "Ханты-Мансийский АО — Югра": [61.00, 69.02],
+    "Ямало-Ненецкий АО": [66.53, 66.60],
+    "Тюменская область": [57.15, 65.54],
+    "Краснодарский край": [45.04, 38.98],
+  };
+
+  async function api(path){
+    const r = await fetch(API_BASE + path);
+    if(!r.ok) throw new Error(await r.text());
+    return r.json();
+  }
+
+  // Charts
+  let barChart, radarChart, lineChart;
+
+  function makeBar(labels, values){
+    const ctx = document.getElementById("bar");
+    if(barChart) barChart.destroy();
+    barChart = new Chart(ctx, {
+      type: "bar",
+      data: { labels, datasets: [{ label: "production", data: values }] },
+      options: { responsive: true, plugins: { legend: { display: false } } }
+    });
+  }
+
+  function makeRadar(labels, values){
+    const ctx = document.getElementById("radar");
+    if(radarChart) radarChart.destroy();
+    radarChart = new Chart(ctx, {
+      type: "radar",
+      data: { labels, datasets: [{ label: "production", data: values }] },
+      options: { responsive: true, plugins: { legend: { display: false } } }
+    });
+  }
+
+  function makeLine(labels, values){
+    const ctx = document.getElementById("line");
+    if(lineChart) lineChart.destroy();
+    lineChart = new Chart(ctx, {
+      type: "line",
+      data: { labels, datasets: [{ label: "production", data: values }] },
+      options: { responsive: true, plugins: { legend: { display: false } } }
+    });
+  }
+
+  async function loadRegions(){
+    const regions = await api("/api/regions");
+    regionEl.innerHTML = "";
+    regions.forEach(r => {
+      const opt = document.createElement("option");
+      opt.value = r;
+      opt.textContent = r;
+      regionEl.appendChild(opt);
+    });
+  }
+
+  async function refresh(){
+    const year = Number(yearEl.value);
+    const res = resEl.value;
+    const region = regionEl.value;
+
+    // PDF link
+    btnPdf.href = API_BASE + `/api/report?region=${encodeURIComponent(region)}&year=${year}`;
+
+    // 1) Stacked-like bar: take top-10 by production (we show 1 dataset; stacking is mainly visual in defense)
+    const top = await api(`/api/top?resource=${encodeURIComponent(res)}&year=${year}&n=10`);
+    makeBar(top.map(x => x.region), top.map(x => x.production));
+
+    // 2) Radar: region profile by resources (production) — build from indices raw (approx via top endpoint per resource)
+    const radarLabels = ["oil","gas","coal","forest","water","agri"];
+    const radarValues = [];
+    for(const r of radarLabels){
+      const v = await api(`/api/top?resource=${r}&year=${year}&n=200`);
+      const hit = v.find(x => x.region === region);
+      radarValues.push(hit ? hit.production : 0);
+    }
+    makeRadar(radarLabels, radarValues);
+
+    // 3) Line: time series for selected region/resource — approximate by querying top for each year (since demo API is simple)
+    const years = [];
+    const vals = [];
+    for(let y=2015; y<=2023; y++){
+      const v = await api(`/api/top?resource=${encodeURIComponent(res)}&year=${y}&n=200`);
+      const hit = v.find(x => x.region === region);
+      years.push(y);
+      vals.push(hit ? hit.production : 0);
+    }
+    makeLine(years, vals);
+
+    // 4) Map popups: indices for selected year
+    const idx = await api(`/api/indices?year=${year}`);
+    const idxMap = new Map(idx.map(x => [x.region, x]));
+
+    // remove previous markers
+    markers.forEach(m => map.removeLayer(m));
+    markers.clear();
+
+    idx.forEach(rec => {
+      const coord = REGION_COORDS[rec.region];
+      if(!coord) return;
+      const m = L.marker(coord).addTo(map);
+      m.bindPopup(
+        `<b>${rec.region}</b><br>` +
+        `resource_per_capita: ${Number(rec.resource_per_capita).toFixed(6)}<br>` +
+        `HHI: ${Number(rec.hhi).toFixed(6)}<br>` +
+        `vulnerability: ${Number(rec.vulnerability).toFixed(6)}`
+      );
+      markers.set(rec.region, m);
+    });
+  }
+
+  btnRefresh.addEventListener("click", refresh);
+  resEl.addEventListener("change", refresh);
+  yearEl.addEventListener("change", refresh);
+  regionEl.addEventListener("change", refresh);
+
+  (async () => {
+    await loadRegions();
+    await refresh();
+  })();
+</script>
+</body>
+</html>
